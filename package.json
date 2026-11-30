@@ -2,10 +2,21 @@
   "name": "techzone-helpdesk-ai",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
   "scripts": {
-    "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "dev": "npm run build && npm start",
+    "start": "node --env-file-if-exists=.env server/index.js",
     "test": "node --test tests/support.test.mjs",
     "build": "node scripts/build.mjs",
     "validate": "node scripts/validate-artifact.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

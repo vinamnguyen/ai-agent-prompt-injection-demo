@@ -1,4 +1,6 @@
 dist/
+node_modules/
+data/
 site.tar.gz
 .env
 .env.*
