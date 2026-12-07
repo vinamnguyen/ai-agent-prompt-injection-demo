@@ -22,6 +22,15 @@ async function api(path, body, customerId) {
 
 const currentLocation = () => window.location.pathname + window.location.hash;
 
+function encodeChatFile({ file, mimeType }) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ mimeType, data: reader.result.split(',', 2)[1] });
+    reader.onerror = reader.onabort = () => reject(new Error(`Couldn’t read ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
+}
+
 function Portal({ data, updateSupport, signOut, refreshSession }) {
   const [location, setLocation] = useState(currentLocation);
   const [engine, setEngine] = useState(data.live ? 'live' : 'demo');
@@ -84,20 +93,28 @@ function Portal({ data, updateSupport, signOut, refreshSession }) {
     setTrace([]);
   }
 
-  async function ask(text) {
-    if (running.current || !text.trim()) return;
+  async function ask(text, files = []) {
+    if (running.current || (!text.trim() && !files.length)) return false;
     navigate('/');
     const user = { role: 'user', content: text };
-    setMessages(current => [...current, user, { role: 'assistant', content: 'Looking into that for you.' }]);
+    const displayUser = { ...user, files: files.map(({ file }) => file.name) };
+    setMessages(current => [...current, displayUser, { role: 'assistant', content: 'Looking into that for you.' }]);
     try {
-      const response = await run(() => api('/api/chat', { message: text, history: history.current, engine }, data.customer.id));
+      const response = await run(async () => {
+        const attachments = files.length ? await Promise.all(files.map(encodeChatFile)) : undefined;
+        return api('/api/chat', { message: text, history: history.current, engine, attachments }, data.customer.id);
+      });
       updateSupport(data.customer.id, response.state);
-      history.current = [...history.current, user, { role: 'assistant', content: response.output }].slice(-12);
+      if (!files.length) {
+        history.current = [...history.current, user, { role: 'assistant', content: response.output }].slice(-12);
+      }
       setMessages(current => [...current.slice(0, -1),
         { role: 'assistant', content: response.output, links: response.links, citations: response.citations }]);
       setTrace(response.trace);
+      return true;
     } catch (error) {
       setMessages(current => [...current.slice(0, -1), { role: 'assistant', content: error.message }]);
+      return false;
     }
   }
 

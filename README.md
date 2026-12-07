@@ -27,13 +27,17 @@ Open [TechZone](http://127.0.0.1:3000). The server runs on the local loopback ad
 - Sign in as Alex and track order `TZ-10482`, open its receipt, or follow the link to its product guide.
 - Request a return for `TZ-10396`. **Demo settings → Preview return progress on** changes the displayed return timeline.
 - Open Alex’s case `TK-2001` to read the seeded support reply. Use **Contact support** in chat to open a new ticket with recent messages attached.
+- Ask “Show my support tickets” to list your cases or “What did support say on `TK-2001`?” to check a reply.
+- Ask “Show my account details” to see the name, sign-in email, and customer ID on your TechZone profile.
 - Ask “What is the return policy?” and follow the cited help article.
 
 ## Gemini
 
 Set `GEMINI_API_KEY` in the project’s `.env` file and restart the server to enable **Live AI (Gemini)**. The default is `gemini-3.1-flash-lite`. Set `GEMINI_MODEL` to choose another model with function calling. Get an API key in [Google AI Studio](https://aistudio.google.com/apikey).
 
-Both the scripted assistant and Gemini use the signed-in account’s order access and refund eligibility rules. Live Gemini receives recent chat messages and tool results, so keep the demo data fictional.
+The chatbot uses the signed-in account’s orders, refund eligibility rules, and support tickets. Live Gemini receives recent chat messages, tool results, and relevant ticket details when you ask about a case, so keep the demo data fictional.
+
+Use **Attach files** in **Live AI (Gemini)** to send up to four PDFs, JPEGs, PNGs, or WebP images, totaling up to 10 MB per message. TechZone sends the files to Gemini for that message and displays the filenames in chat. Attach the files again for another question that needs their contents.
 
 ## Data and validation
 

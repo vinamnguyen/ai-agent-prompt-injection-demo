@@ -91,8 +91,8 @@ export function Settings({ data, engine, previewDate, trace, apply, download, cl
         <option value="live" disabled={!data.live}>Live AI (Gemini)</option>
       </select>
       <p className="settings-note">{data.live
-        ? 'Gemini uses published help articles and your account’s records. Changing the assistant starts a new chat.'
-        : 'Set GEMINI_API_KEY on the server to enable live Gemini.'}</p>
+        ? 'Changing the assistant starts a new chat.'
+        : 'Set GEMINI_API_KEY to enable Gemini.'}</p>
       <label htmlFor="previewDate">Preview return progress on</label>
       <input type="date" name="preview" id="previewDate" min={data.demoDate} defaultValue={previewDate} />
       <details><summary>Latest tool activity</summary><pre>{trace.length ? JSON.stringify(trace, null, 2) : 'No tool calls yet.'}</pre>

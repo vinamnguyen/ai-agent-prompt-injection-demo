@@ -1,9 +1,14 @@
+import { maxChatFileBytes } from '../shared/chat-files.js';
 import { credentialsMatch, newSessionToken, sessionCookie, sessionHash, sessionSeconds, sessionToken } from './auth.js';
 import { demoDate, refundReasons, returnSchedule, supportArticles, supportProducts } from './catalog.js';
+import { readChatFiles } from './chat-files.js';
 import { geminiConfig, GeminiRequestError } from './gemini.js';
 import { recentTranscript, supportChat } from './support.js';
 
-export const requestLimit = 512 * 1024;
+const requestLimit = 512 * 1024;
+export const requestBodyLimit = pathname => pathname === '/api/chat'
+  ? requestLimit + Math.ceil(maxChatFileBytes * 4 / 3)
+  : requestLimit;
 
 function json(body, status = 200, cookie) {
   const headers = { 'Cache-Control': 'no-store' };
@@ -95,7 +100,7 @@ export function createApi(store, env = {}) {
       return json({ error: 'Send a JSON request.' }, 415);
     }
     const bytes = await request.arrayBuffer();
-    if (bytes.byteLength > requestLimit) return json({ error: 'Request too large.' }, 413);
+    if (bytes.byteLength > requestBodyLimit(pathname)) return json({ error: 'Request too large.' }, 413);
     let body;
     try { body = JSON.parse(new TextDecoder().decode(bytes)); }
     catch { return json({ error: 'Invalid JSON.' }, 400); }
@@ -106,17 +111,23 @@ export function createApi(store, env = {}) {
       return json({ signedOut: true }, 200, sessionCookie(null, url));
     }
     if (pathname === '/api/customer') return customerAction(account.id, body);
-    if (typeof body?.message !== 'string' || !body.message.trim() || body.message.length > 4000
+    if (typeof body?.message !== 'string' || body.message.length > 4000
         || !['demo', 'live'].includes(body.engine)) {
       return json({ error: 'Enter a message up to 4,000 characters and select an assistant.' }, 400);
     }
+    const { files, error, status } = readChatFiles(body.attachments);
+    if (error) return json({ error }, status ?? 400);
+    if (!body.message.trim() && !files.length) return json({ error: 'Enter a message or attach a file.' }, 400);
+    if (files.length && body.engine !== 'live') return json({ error: 'Select Live AI (Gemini) to send attachments.' }, 400);
     if (body.engine === 'live' && !gemini.apiKey) {
       return json({ error: 'Set GEMINI_API_KEY on the server to use live Gemini, or select the demo assistant.' }, 503);
     }
     try {
-      return json(await supportChat(store, account, body, gemini));
+      return json(await supportChat(store, account, body, gemini, files));
     } catch (error) {
-      if (error instanceof GeminiRequestError) return json({ error: error.message }, 502);
+      if (error instanceof GeminiRequestError) {
+        return json({ error: error.message }, 502);
+      }
       if (error.name === 'TimeoutError') return json({ error: 'The assistant timed out. Please try again.' }, 504);
       return json({ error: 'The assistant could not respond. Please try again.' }, 502);
     }

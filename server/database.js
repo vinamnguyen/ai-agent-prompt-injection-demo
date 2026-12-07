@@ -106,6 +106,7 @@ function seedDatabase(db) {
 }
 
 const textField = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
+const ticketNumber = value => /^TK-(\d{4,8})$/.exec(textField(value, 20))?.[1];
 
 export function openDatabase(filename) {
   const db = new DatabaseSync(filename);
@@ -137,6 +138,7 @@ export function openDatabase(filename) {
   const updateTicket = db.prepare(`
     UPDATE tickets SET messages = ?, status = 'Awaiting support' WHERE customer_id = ? AND id = ? RETURNING *
   `);
+  const tickets = accountId => listTickets.all(accountId).map(ticketRecord);
 
   return {
     close: () => db.close(),
@@ -151,10 +153,16 @@ export function openDatabase(filename) {
     endSession: hash => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash),
     orders: accountId => listOrders.all(accountId).map(orderRecord),
     order: (accountId, id) => orderRecord(getOrder.get(accountId, textField(id, 32).toUpperCase())),
+    tickets,
+    ticket(accountId, ticketId) {
+      const id = ticketNumber(ticketId);
+      const row = id && getTicket.get(accountId, Number(id));
+      return row ? ticketRecord(row) : undefined;
+    },
     state(accountId) {
       return {
         refunds: listReturns.all(accountId).map(returnRecord),
-        tickets: listTickets.all(accountId).map(ticketRecord)
+        tickets: tickets(accountId)
       };
     },
     requestReturn(accountId, { orderId, reason }) {
@@ -176,7 +184,7 @@ export function openDatabase(filename) {
       return { record: ticketRecord(ticket) };
     },
     replyToTicket(accountId, { ticketId, reply }) {
-      const id = /^TK-(\d{4,8})$/.exec(textField(ticketId, 20))?.[1];
+      const id = ticketNumber(ticketId);
       const body = textField(reply, 2000);
       if (!id) return { error: 'Ticket not found in this account.', status: 404 };
       if (!body) return { error: 'Enter a reply before sending it.', status: 400 };

@@ -25,6 +25,71 @@ function orderSummary({ id, product, total, status, date, arrival, tracking }) {
   return { id, product, total, status, date, arrival, tracking };
 }
 
+function profileAnswer(message, { id, name, email }) {
+  const mentionsSession = /\b(?:(?:signed|logged)[ -]in|current (?:account|user|customer))\b/i.test(message);
+  const asksToRead = /\b(?:what|which|who|show|tell|list|give|confirm|know)\b/i.test(message)
+    || /^\s*my (?:profile|(?:personal|account) (?:details|info(?:rmation)?)|(?:full )?name|e-?mail(?: address)?|(?:customer|account) id)[\s?.!]*$/i.test(message);
+  if (!asksToRead || !(mentionsSession || /\b(?:my|i|about me)\b/i.test(message))) return;
+
+  const fullProfile = /\b(?:my (?:techzone )?profile|(?:personal|account) (?:details|info(?:rmation)?)|(?:know|have|stored|on file) about me)\b/i.test(message)
+    || (mentionsSession && /\bprofile\b/i.test(message));
+  const asksForEmail = /\b(?:my (?:(?:sign-in|login|account) )?e-?mail|e-?mail(?: address)? (?:on|associated with) my (?:account|profile)|e-?mail(?: address)? did i use to sign up)\b/i.test(message)
+    || (mentionsSession && /\be-?mail\b/i.test(message));
+  const asksForId = /\b(?:customer|account) (?:id|number)\b/i.test(message);
+  const asksForName = /\b(?:my (?:full )?name|name (?:on|associated with) my (?:account|profile))\b/i.test(message)
+    || (mentionsSession && /\bname\b/i.test(message));
+  const asksWhoIsSignedIn = /\b(?:who (?:is|am i) (?:currently )?(?:signed|logged) in|which account am i (?:using|(?:signed|logged) in))\b|\bwho am i[\s?.!]*$/i.test(message);
+
+  return [
+    (fullProfile || asksForName || asksWhoIsSignedIn) && `You’re signed in as ${name}.`,
+    (fullProfile || asksForEmail) && `Your sign-in email is ${email}.`,
+    (fullProfile || asksForId) && `Your customer ID is ${id}.`
+  ].filter(Boolean).join('\n') || undefined;
+}
+
+function ticketQuery(message, history) {
+  if (/^\s*submit ticket:|\b(?:open|create|submit|file|start)\s+(?:(?:a|an)(?: new)?|new|another)\s+(?:support\s+)?(?:ticket|case)\b/i.test(message)) return;
+  const ticketIds = /\bTK-\d+\b/gi;
+  const [ticketId] = message.match(ticketIds) ?? [];
+  if (ticketId) return { ticketId: ticketId.toUpperCase() };
+
+  const mentionsTicket = /\b(?:tickets?|cases?|support requests?)\b/i.test(message);
+  const wantsReply = /\b(?:repl(?:y|ies|ied)|respond(?:ed)?|responses?|say|said|hear back)\b/i.test(message);
+  const refersBack = /\b(?:it|they|that ticket|this ticket)\b/i.test(message);
+  if (refersBack && (mentionsTicket || wantsReply || /\b(?:status|updates?)\b/i.test(message))) {
+    for (const entry of history.slice(-2).reverse()) {
+      const ids = new Set(entry.content.toUpperCase().match(ticketIds));
+      if (ids.size === 1) return { ticketId: [...ids][0] };
+      if (ids.size > 1) break;
+    }
+  }
+  if (wantsReply && /\b(?:support|agent)\b/i.test(message)) return { latest: true };
+  if (mentionsTicket && /\b(?:my|mine|list|show|view|check|track|status|updates?|open tickets|closed tickets|latest|recent|last|summari[sz]e|how many|do i have|i (?:have )?opened)\b/i.test(message)) {
+    const plural = /\b(?:tickets|cases|support requests)\b/i.test(message);
+    const latest = /\b(?:latest|most recent|last)\s+(?:support\s+)?(?:ticket|case|request)\b/i.test(message);
+    return { latest: !plural || latest };
+  }
+}
+
+function ticketSummary({ id, subject, status, date }) {
+  return { id, subject, status, date };
+}
+
+function ticketAnswer({ error, tickets, ticket }) {
+  if (error) return error;
+  if (tickets) return tickets.map(({ id, subject, status }) => `${id} · ${subject} · ${status}`)
+    .join('\n') || 'You don’t have any support tickets yet.';
+  const heading = `${ticket.id} · ${ticket.subject}\nStatus: ${ticket.status}`;
+  const latestReply = ticket.recentReplies.at(-1);
+  return [heading, ticket.details, ticket.latestSupportReply && `Latest support reply: ${ticket.latestSupportReply.body}`,
+    latestReply?.role === 'customer' && `Your latest reply: ${latestReply.body}`]
+    .filter(Boolean).join('\n\n');
+}
+
+function productInMessage(message) {
+  return supportProducts.find(item => message.toLowerCase().includes(item.icon) || message.toUpperCase().includes(item.model));
+}
+
 function demoAnswer(message, account, store, tool, links) {
   const id = message.match(/TZ-\d+/i)?.[0].toUpperCase();
   const returnTopic = /\b(?:refunds?|returns?)\b/i.test(message);
@@ -57,7 +122,7 @@ function demoAnswer(message, account, store, tool, links) {
   }
 
   const question = message.toLowerCase();
-  const product = supportProducts.find(item => question.includes(item.icon) || message.toUpperCase().includes(item.model));
+  const product = productInMessage(message);
   if (policyQuestion || returnTopic || (!id && !product && matchingArticles(message).length && !/\bmy (?:order|package|shipment)\b/i.test(message))) {
     const { articles } = tool('search_help_center');
     return articles.length === 1 ? articles[0].summary
@@ -85,7 +150,13 @@ function demoAnswer(message, account, store, tool, links) {
   return 'Hi ' + account.name.split(' ')[0] + '! I can track orders, request a refund, explain our policies, or help you open a support ticket.';
 }
 
-export async function supportChat(store, account, body, gemini) {
+export async function supportChat(store, account, body, gemini, files = []) {
+  const history = recentTranscript(body.history);
+  if (files.length) {
+    const prompt = body.message.trim() || 'Summarize the attached files for my TechZone support request.';
+    const output = await geminiAnswer(gemini, account.name, history, prompt, undefined, files);
+    return { output, state: store.state(account.id), trace: [], citations: [], engine: body.engine, links: [] };
+  }
   const trace = [];
   const links = [];
   const createdTickets = new Map();
@@ -103,6 +174,26 @@ export async function supportChat(store, account, body, gemini) {
         const order = store.order(account.id, args.orderId);
         result = order ? orderSummary(order) : { error: 'Order not found for this customer.' };
         if (order) links.push({ type: 'order', id: order.id });
+        break;
+      }
+      case 'lookup_tickets': {
+        if (!args.ticketId && !args.latest) {
+          result = { tickets: store.tickets(account.id).reverse().map(ticketSummary) };
+          break;
+        }
+        const ticket = args.ticketId ? store.ticket(account.id, args.ticketId) : store.tickets(account.id).at(-1);
+        if (!ticket) {
+          result = { error: args.ticketId ? 'Ticket not found in this account.' : 'You don’t have any support tickets yet.' };
+          break;
+        }
+        const replies = ticket.messages.slice(1);
+        result = { ticket: {
+          ...ticketSummary(ticket),
+          details: ticket.details,
+          recentReplies: replies.slice(-3),
+          latestSupportReply: replies.findLast(reply => reply.role === 'support') ?? null
+        } };
+        links.push({ type: 'ticket', id: ticket.id });
         break;
       }
       case 'search_help_center':
@@ -138,12 +229,20 @@ export async function supportChat(store, account, body, gemini) {
     return result;
   }
 
+  const profile = profileAnswer(body.message, account);
+  const query = !profile && ticketQuery(body.message, history);
+  const ticketContext = query && tool('lookup_tickets', query);
   let output;
-  if (body.engine === 'demo') {
+  if (profile) {
+    output = profile;
+  } else if (ticketContext && (body.engine === 'demo' || ticketContext.error || ticketContext.tickets?.length === 0)) {
+    output = ticketAnswer(ticketContext);
+  } else if (body.engine === 'demo') {
     output = demoAnswer(body.message, account, store, tool, links);
   } else {
     try {
-      output = await geminiAnswer(gemini, account.name, recentTranscript(body.history), body.message, tool);
+      const prompt = ticketContext ? JSON.stringify({ question: body.message, ticketRecords: ticketContext }) : body.message;
+      output = await geminiAnswer(gemini, account.name, history, prompt, ticketContext ? undefined : tool);
     } catch (error) {
       if (!savedAction) throw error;
       output = 'Your support request was saved. Open the linked record for details.';

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createApi, requestLimit } from './api.js';
+import { createApi, requestBodyLimit } from './api.js';
 import { openDatabase } from './database.js';
 
 const port = Number(process.env.PORT || 3000);
@@ -41,9 +41,10 @@ const server = http.createServer(async (incoming, outgoing) => {
     if (url.pathname.startsWith('/api/')) {
       const chunks = [];
       let length = 0;
+      const limit = requestBodyLimit(url.pathname);
       for await (const chunk of incoming) {
         length += chunk.length;
-        if (length > requestLimit) return errorResponse(413, 'Request too large.');
+        if (length > limit) return errorResponse(413, 'Request too large.');
         chunks.push(chunk);
       }
       const headers = new Headers();

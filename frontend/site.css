@@ -232,6 +232,14 @@ dialog input[type=date] {
 
 .chat-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 8px; }
 .chat-links { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.chat-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.chat-files li { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 4px 8px; border: 1px solid #e2e5ed; border-radius: 6px; background: #fff; color: #586579; font-size: 11px; overflow-wrap: anywhere; }
+.picked-files { margin: 0 0 8px; }
+.picked-files button { flex-shrink: 0; padding: 2px 4px; border: 0; background: transparent; color: #586579; font-size: 15px; line-height: 1; }
+.composer .attach-files { flex-shrink: 0; width: auto; padding: 0 8px; border: 1px solid #e2e5ed; background: white; color: #586579; font-size: 11px; }
+.composer textarea { min-width: 0; }
+.composer button[type=submit] { flex-shrink: 0; }
+.composer-note { flex-wrap: wrap; gap: 4px 8px; }
 .chat-sources { margin-top: 12px; padding: 9px 12px; border-left: 2px solid #cbbff4; background: #f9f7fe; font-size: 12px; color: var(--flow-muted); }
 .chat-sources ul { margin: 6px 0 0; padding-left: 16px; }
 .chat-sources li + li { margin-top: 4px; }

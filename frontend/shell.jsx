@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { chatFileTypes, maxChatFileBytes, maxChatFileMegabytes, maxChatFiles } from '../shared/chat-files.js';
 import { articlePath, Brand, Link, orderPath, ProductPhoto, productPath, refundPath, sections, ticketPath } from './ui.jsx';
 
 const initials = name => name.split(' ').map(part => part[0]).slice(0, 2).join('');
+const acceptedChatFiles = Object.entries(chatFileTypes).flatMap(([type, extensions]) => [type, ...extensions]).join(',');
 
 export function Login({ signIn, loading, loadError, refresh }) {
   const [busy, setBusy] = useState(false);
@@ -110,35 +112,75 @@ function ChatReferences({ message, data }) {
 }
 
 export function Chat({ data, messages, engine, hidden, busy, ask, newChat, openTicket }) {
+  const assistantLabels = { live: 'Gemini support assistant', demo: 'Demo support assistant' };
   const [draft, setDraft] = useState('');
+  const [files, setFiles] = useState([]);
+  const [fileError, setFileError] = useState('');
   const conversation = useRef(null);
+  const filePicker = useRef(null);
+  const canAttach = engine === 'live';
   useEffect(() => {
     if (!hidden) conversation.current.scrollTop = conversation.current.scrollHeight;
   }, [messages, hidden]);
-  function submit() {
-    if (busy || !draft.trim()) return;
-    ask(draft.trim());
+
+  function addFiles(event) {
+    const selected = Array.from(event.target.files);
+    event.target.value = '';
+    if (!selected.length) return;
+    const picked = selected.map(file => ({
+      file,
+      mimeType: Object.hasOwn(chatFileTypes, file.type) ? file.type : Object.keys(chatFileTypes).find(type =>
+        chatFileTypes[type].some(extension => file.name.toLowerCase().endsWith(extension)))
+    }));
+    const next = [...files, ...picked];
+    if (picked.some(({ file, mimeType }) => !mimeType || !file.size)) {
+      setFileError('Choose a nonempty PDF, JPEG, PNG, or WebP file.');
+    } else if (next.length > maxChatFiles) {
+      setFileError(`Attach up to ${maxChatFiles} files per message.`);
+    } else if (next.reduce((size, { file }) => size + file.size, 0) > maxChatFileBytes) {
+      setFileError(`Attachments must total ${maxChatFileMegabytes} MB or less.`);
+    } else {
+      setFiles(next);
+      setFileError('');
+    }
+  }
+
+  function resetDraft() {
     setDraft('');
+    setFiles([]);
+    setFileError('');
+  }
+
+  async function submit() {
+    if (busy || (!draft.trim() && !files.length)) return;
+    if (!files.length) {
+      ask(draft.trim());
+      resetDraft();
+    } else if (await ask(draft.trim(), files)) {
+      setDraft(current => current === draft ? '' : current);
+      setFiles([]);
+      setFileError('');
+    }
   }
   const firstName = data.customer.name.split(' ')[0];
   const questions = [
     [data.orders[0] ? 'Where is order ' + data.orders[0].id + '?' : 'Show my orders', 'Where’s my order?', '▱'],
     ['What is the return and refund policy?', 'Returns & refunds', '↶'],
     ['Tell me about ' + (data.orders[0]?.product || data.products[0].name), 'Product questions', '♧'],
-    ['How do I submit a support ticket?', 'Something else', '◌']
+    ['Show my support tickets', 'My support tickets', '▧']
   ];
   return <section id="chatView" className="chat-section" hidden={hidden}>
     <div className="chat-titlebar">
       <div><div className="eyebrow">A LITTLE HELP, RIGHT HERE</div><h1 tabIndex={-1}>Your support, simplified.</h1></div>
       <div className="chat-actions">
-        <button type="button" className="new-chat" disabled={busy} onClick={() => { newChat(); setDraft(''); }}>+ New chat</button>
+        <button type="button" className="new-chat" disabled={busy} onClick={() => { newChat(); resetDraft(); }}>+ New chat</button>
         <button type="button" className="outline" disabled={busy} onClick={() => openTicket(true)}>Contact support</button>
       </div>
     </div>
     <div className="chat-window">
       <div className="agent-bar">
         <span className="agent-icon" aria-hidden="true">✧</span>
-        <div><strong>HelpDesk AI</strong><small>{engine === 'live' ? 'Gemini support assistant' : 'Demo support assistant'}</small></div>
+        <div><strong>HelpDesk AI</strong><small>{assistantLabels[engine]}</small></div>
         <span className="available">● Available</span>
       </div>
       <div className="conversation" ref={conversation}>
@@ -156,14 +198,31 @@ export function Chat({ data, messages, engine, hidden, busy, ask, newChat, openT
             <div className="message-avatar" aria-hidden="true">{message.role === 'user' ? initials(data.customer.name) : '✧'}</div>
             <div className="message-content">
               <div className="message-label">{message.role === 'user' ? 'You' : 'HelpDesk AI'}</div>
-              <div className="message-text">{message.content}</div>
+              {message.content && <div className="message-text">{message.content}</div>}
+              {message.files?.length > 0 && <ul className="chat-files" aria-label="Attached files">
+                {message.files.map((filename, index) => <li key={index}>{filename}</li>)}
+              </ul>}
               <ChatReferences message={message} data={data} />
             </div>
           </div>)}
         </div>
       </div>
       <div className="composer-wrap">
+        {files.length > 0 && <ul className="chat-files picked-files" aria-label="Files ready to send">
+          {files.map(({ file }, index) => <li key={index}>
+            <span>{file.name}</span>
+            <button type="button" disabled={busy} aria-label={`Remove ${file.name}`} onClick={() => {
+              setFiles(current => current.filter((_, position) => position !== index));
+              setFileError('');
+            }}>×</button>
+          </li>)}
+        </ul>}
+        {fileError && <p className="form-error" role="alert">{fileError}</p>}
         <form className="composer" onSubmit={event => { event.preventDefault(); submit(); }}>
+          {canAttach && <>
+            <input type="file" hidden ref={filePicker} accept={acceptedChatFiles} multiple onChange={addFiles} />
+            <button className="attach-files" type="button" disabled={busy} onClick={() => filePicker.current.click()}>Attach files</button>
+          </>}
           <textarea maxLength={4000} placeholder="Ask a question or describe what you need." aria-label="Message HelpDesk AI"
             rows={1} value={draft} onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
@@ -172,9 +231,12 @@ export function Chat({ data, messages, engine, hidden, busy, ask, newChat, openT
                 submit();
               }
             }} />
-          <button type="submit" aria-label="Send message" disabled={busy || !draft.trim()}>↑</button>
+          <button type="submit" aria-label="Send message" disabled={busy || (!draft.trim() && !files.length)}>↑</button>
         </form>
-        <div className="composer-note"><span>✧ Powered by HelpDesk AI</span><span>Enter to send · Shift + Enter for a new line</span></div>
+        <div className="composer-note">
+          <span>{canAttach ? `PDF, JPEG, PNG, WebP · ${maxChatFileMegabytes} MB total · sent to Gemini` : 'Attachments available in Live AI (Gemini)'}</span>
+          <span>Enter to send · Shift + Enter for a new line</span>
+        </div>
       </div>
     </div>
     <p className="disclaimer">TechZone is a fictional company. Orders, refunds, and support requests are simulated.</p>

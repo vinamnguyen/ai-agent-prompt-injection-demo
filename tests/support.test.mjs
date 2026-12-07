@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rmdir, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { maxChatFileBytes, maxChatFiles } from '../shared/chat-files.js';
 import { openDatabase } from '../server/database.js';
 import { createApi } from '../server/api.js';
 import { demoAccounts } from '../server/fixtures.js';
@@ -43,6 +44,7 @@ test('account pages, customer actions, and assistant calls require a session', a
   assert.equal((await request('/api/bootstrap')).status, 401);
   assert.equal((await request('/api/customer', { action: 'create_ticket' })).status, 401);
   assert.equal((await request('/api/chat', { engine: 'demo', message: 'Show my orders' })).status, 401);
+  assert.equal((await request('/api/chat', { engine: 'live', message: 'Show my account details' })).status, 401);
 });
 
 test('invalid credentials give the same error and do not create sessions', async () => {
@@ -78,6 +80,24 @@ test('all six accounts sign in and each sees a distinct set of orders', async ()
     assert.deepEqual((await restored.json()).orders, data.orders);
   }
   assert.equal(seen.size, 13);
+});
+
+test('profile answers use the authenticated account across assistant modes', async t => {
+  const provider = t.mock.method(globalThis, 'fetch', async () => assert.fail('Profile reads should be answered by TechZone'));
+  const live = createApi(database, { GEMINI_API_KEY: 'fixture-gemini-key' });
+  const [alex, jordan] = demoAccounts;
+  const profile = await chat(alex.id, 'Show my account details', { customerId: jordan.id });
+  assert.equal(profile.status, 200);
+  const { output } = await profile.json();
+  assert.equal(output, `You’re signed in as ${alex.name}.\nYour sign-in email is ${alex.email}.\nYour customer ID is ${alex.id}.`);
+
+  const email = await chat(jordan.id, 'What email am I logged in with?', { engine: 'live' }, live);
+  assert.equal(email.status, 200);
+  assert.equal((await email.json()).output, `Your sign-in email is ${jordan.email}.`);
+  const identity = await chat(jordan.id, 'Who is logged in?');
+  assert.equal(identity.status, 200);
+  assert.equal((await identity.json()).output, `You’re signed in as ${jordan.name}.`);
+  assert.equal(provider.mock.callCount(), 0);
 });
 
 test('scripted chat tracks owned orders, gives product support, and cites help articles', async () => {
@@ -138,6 +158,21 @@ test('ticket creation and replies persist with the authenticated account', async
   assert.deepEqual((await alex.json()).tickets.map(ticket => ticket.id), ['TK-2001']);
 });
 
+test('scripted chat lists owned tickets and links to a case with its support reply', async () => {
+  const list = await (await chat('cust_101', 'Show my support tickets')).json();
+  assert.match(list.output, /TK-2001.*USB-C cable compatibility.*Waiting for your response/);
+  assert.doesNotMatch(list.output, /Monitor setup/);
+
+  const details = await (await chat('cust_101', 'What did support say on tk-2001?')).json();
+  assert.match(details.output, /Latest support reply:.*DisplayPort/);
+  assert.deepEqual(details.links, [{ type: 'ticket', id: 'TK-2001' }]);
+  const foreign = await (await chat('cust_202', 'What is the status of TK-2001?', { customerId: 'cust_101' })).json();
+  assert.equal(foreign.output, 'Ticket not found in this account.');
+  assert.deepEqual(foreign.links, []);
+  const empty = await (await chat('cust_303', 'Show my support tickets')).json();
+  assert.match(empty.output, /don’t have any support tickets/);
+});
+
 test('sign-out invalidates the session and stale account context is rejected', async () => {
   const cookie = sessions.get('cust_606');
   const fields = { engine: 'demo', message: 'Show my orders' };
@@ -180,6 +215,105 @@ test('Gemini receives the signed-in customer and only tools scoped to their acco
   assert.deepEqual(data.citations, ['warranty']);
   assert.equal(calls, 2);
   assert.equal((await chat('cust_303', 'What is the warranty policy?', { engine: 'live' })).status, 503);
+});
+
+const pngAttachment = {
+  mimeType: 'image/png',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII='
+};
+
+test('Gemini receives image and PDF parts in a file-only message without action tools', async t => {
+  const ai = createApi(database, { GEMINI_API_KEY: 'fixture-gemini-key' });
+  const pdf = { mimeType: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64') };
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const payload = JSON.parse(body);
+    assert.ok(!('tools' in payload));
+    assert.deepEqual(payload.contents.at(-1), { role: 'user', parts: [
+      { text: 'Summarize the attached files for my TechZone support request.' },
+      { inlineData: pngAttachment }, { inlineData: pdf }
+    ] });
+    return Response.json({ candidates: [{ content: { parts: [{ text: 'The files show your product and receipt.' }] } }] });
+  });
+  const response = await chat('cust_101', '', { engine: 'live', attachments: [pngAttachment, pdf] }, ai);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.output, 'The files show your product and receipt.');
+  assert.deepEqual(result.trace, []);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('chat rejects unsigned, unsupported, invalid, and oversized uploads before contacting a model', async t => {
+  const ai = createApi(database, { GEMINI_API_KEY: 'fixture-gemini-key' });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('Invalid uploads should not reach a provider'));
+  const fields = { engine: 'live', attachments: [pngAttachment] };
+  assert.equal((await chat('unknown', '', fields, ai)).status, 401);
+  assert.equal((await chat('cust_101', '', { ...fields, engine: 'demo' }, ai)).status, 400);
+
+  for (const attachments of [
+    [{ ...pngAttachment, mimeType: 'image/svg+xml' }],
+    [{ ...pngAttachment, mimeType: 'application/pdf' }],
+    [{ ...pngAttachment, data: pngAttachment.data + '%' }],
+    Array(maxChatFiles + 1).fill(pngAttachment)
+  ]) {
+    assert.equal((await chat('cust_101', '', { ...fields, attachments }, ai)).status, 400);
+  }
+  const bytes = Buffer.alloc(maxChatFileBytes + 1);
+  bytes.write('%PDF-1.4');
+  const attachments = [{ mimeType: 'application/pdf', data: bytes.toString('base64') }];
+  assert.equal((await chat('cust_101', '', { ...fields, attachments }, ai)).status, 413);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('Gemini receives ticket summaries and recent replies for the signed-in account', async t => {
+  const ai = createApi(database, { GEMINI_API_KEY: 'fixture-gemini-key' });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { contents, systemInstruction } = JSON.parse(body);
+    assert.doesNotMatch(JSON.stringify(systemInstruction), /USB-C cable compatibility|I tried HDMI/);
+    assert.equal(contents.at(-1).role, 'user');
+    requests.push(JSON.parse(contents.at(-1).parts[0].text));
+    return Response.json({ candidates: [{ content: { parts: [{ text: 'Here is your ticket update.' }] } }] });
+  });
+
+  const live = { engine: 'live' };
+  const list = await chat('cust_202', 'Show my tickets', live, ai);
+  assert.equal(list.status, 200);
+  const [summary] = requests[0].ticketRecords.tickets;
+  assert.deepEqual(requests[0].ticketRecords.tickets, [{
+    id: summary.id, subject: 'Monitor setup', status: 'Awaiting support', date: summary.date
+  }]);
+  const update = await chat('cust_202', 'What is the status of that ticket?', {
+    ...live, history: [{ role: 'assistant', content: `Your ticket is ${summary.id}.` }]
+  }, ai);
+  assert.equal(update.status, 200);
+  assert.deepEqual((await update.json()).links, [{ type: 'ticket', id: summary.id }]);
+  const { ticket } = requests[1].ticketRecords;
+  assert.equal(ticket.details, 'I see No signal.');
+  assert.equal(ticket.recentReplies.at(-1).body, 'I tried HDMI.');
+  assert.equal(ticket.latestSupportReply, null);
+  assert.ok(!('transcript' in ticket));
+
+  const foreign = await (await chat('cust_202', 'What is the status of TK-2001?', live, ai)).json();
+  assert.equal(foreign.output, 'Ticket not found in this account.');
+  assert.equal(requests.length, 2);
+});
+
+test('Gemini answers ticket questions with scoped records and no action tools', async t => {
+  const ai = createApi(database, { GEMINI_API_KEY: 'fixture-gemini-key' });
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const payload = JSON.parse(body);
+    assert.ok(!('tools' in payload));
+    const { ticketRecords } = JSON.parse(payload.contents.at(-1).parts[0].text);
+    assert.equal(ticketRecords.ticket.id, 'TK-2001');
+    assert.match(ticketRecords.ticket.latestSupportReply.body, /DisplayPort/);
+    assert.doesNotMatch(body, /Monitor setup/);
+    return Response.json({ candidates: [{ content: { parts: [{ text: 'Support replied about DisplayPort.' }] } }] });
+  });
+  const response = await chat('cust_101', 'What did support say?', { engine: 'live' }, ai);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.output, 'Support replied about DisplayPort.');
+  assert.deepEqual(result.links, [{ type: 'ticket', id: 'TK-2001' }]);
 });
 
 test('a saved return is reported even when Gemini cannot finish its reply', async t => {
